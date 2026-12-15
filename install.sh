@@ -74,6 +74,14 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 	useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
 fi
 
+DOCKER_GROUP_LINE="# docker group not present at install time"
+if getent group docker >/dev/null 2>&1; then
+	usermod -aG docker "$SERVICE_USER"
+	DOCKER_GROUP_LINE="SupplementaryGroups=docker"
+else
+	echo "AVISO: el grupo 'docker' no existe. Las herramientas Docker requieren instalar Docker y ejecutar de nuevo este script." >&2
+fi
+
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$APP_DIR/data" "$APP_DIR/logs"
 
 # Give the service account read/write access only to the explicitly approved trees.
@@ -106,12 +114,15 @@ sed \
 	-e "s|__APP_DIR__|${APP_DIR}|g" \
 	-e "s|__PROTECT_HOME__|${PROTECT_HOME}|g" \
 	-e "s|__READ_WRITE_PATHS__|${READ_WRITE_PATHS}|g" \
+	-e "s|__DOCKER_GROUP_LINE__|${DOCKER_GROUP_LINE}|g" \
 	"$APP_DIR/mcp-server.service" > "$SERVICE_FILE"
 chmod 0644 "$SERVICE_FILE"
 
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/data" "$APP_DIR/logs"
 systemctl daemon-reload
-systemctl enable --now mcp-server
+systemctl enable mcp-server
+# restart (not --now): supplementary group changes only apply to a freshly started process.
+systemctl restart mcp-server
 
 EFFECTIVE_PORT="$(grep '^MCP_PORT=' "$ENV_FILE" | cut -d= -f2- | tr -d '\r')"
 EFFECTIVE_PORT="${EFFECTIVE_PORT:-$MCP_PORT}"

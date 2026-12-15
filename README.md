@@ -130,6 +130,20 @@ La memoria es compartida: todos los clientes ven el mismo grafo SQLite.
 
 Las rutas deben ser absolutas y quedar dentro de uno de los directorios autorizados en `MCP_ALLOWED_ROOTS`. Los enlaces simbólicos que salgan de esas raíces se rechazan.
 
+### Docker
+
+Requiere el binario `docker` (y el plugin `docker compose`) en el host y el daemon activo. El usuario `mcpserver` se añade al grupo `docker` durante la instalación si el grupo existe; si no, el instalador avisa y `SupplementaryGroups=docker` queda comentado en la unidad.
+
+- `docker_container(operation, target=None, all=False, tail=100, force=False, timeout=None)`: `ps` (`all=true` incluye detenidos), `inspect`, `logs` (`tail` 1..1000), `start`, `stop`, `restart`, `rm`. `rm` sobre un contenedor en marcha exige `force=true`.
+- `docker_run(image, name=None, command=None, ports=None, env=None, volumes=None, detach=True, remove=False, network=None, workdir=None)`: `ports` como `host:contenedor[/tcp|udp]`, `volumes` como `origen:/ruta[:ro|rw]`, `command` como lista de argumentos.
+- `docker_exec(container, command, workdir=None, user=None, env=None)`: `command` debe ser una lista no vacía. Sin TTY ni shell. Devuelve `exit_code`, `stdout` y `stderr`.
+- `docker_image(operation, target=None, force=False)`: `images`, `pull` (timeout 120 s), `rmi` (`force=true` para forzar).
+- `docker_compose(operation, project_dir, services=None, tail=100, volumes=False)`: `ps`, `up` (`-d`), `down`, `logs`. `project_dir` debe ser una ruta absoluta con `compose.yaml` o `docker-compose.yml`. `volumes=true` elimina volúmenes en `down`.
+
+Todas las llamadas usan `shell=False`, timeout (30 s; 120 s para `run`, `pull`, `up` y `down`), salida limitada a 64 KiB y auditoría (operación, objetivo, resultado, duración y cliente).
+
+**Advertencia de seguridad:** pertenecer al grupo `docker` equivale a privilegios de root en el host (por ejemplo, montando rutas del host con `volumes`). Mantén el token protegido y expón el servidor solo en una red de confianza.
+
 ## Conexión desde clientes
 
 - URL MCP: `http://IP_DEL_SERVIDOR:8000/mcp`
