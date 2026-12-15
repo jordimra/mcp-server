@@ -106,8 +106,10 @@ class ContainerOperationTests(DockerToolTestCase):
         mock = self._run_ok()
         docker_tools.container_operation("ps", timeout=5)
         self.assertEqual(mock.call_args.kwargs["timeout"], 5)
+        docker_tools.container_operation("ps", timeout=600)
+        self.assertEqual(mock.call_args.kwargs["timeout"], 600)
         with self.assertRaises(DockerToolError):
-            docker_tools.container_operation("ps", timeout=121)
+            docker_tools.container_operation("ps", timeout=601)
 
     def test_output_is_truncated_at_64_kib(self) -> None:
         self._run_ok(out=b"x" * (docker_tools.MAX_OUTPUT_BYTES + 10))
@@ -308,6 +310,304 @@ class ComposeOperationTests(DockerToolTestCase):
         mock = self._run_ok()
         with self.assertRaises(DockerToolError):
             docker_tools.compose_operation("up", str(self.project), services=["-x"])
+        mock.assert_not_called()
+
+
+class ValidatorTests(unittest.TestCase):
+    def test_timeout_range_and_default(self) -> None:
+        self.assertEqual(docker_tools._validate_timeout(None, 120), 120)
+        self.assertEqual(docker_tools._validate_timeout(1), 1)
+        self.assertEqual(docker_tools._validate_timeout(600), 600)
+        for bad in (0, 601, -5, True, "30"):
+            with self.subTest(timeout=bad), self.assertRaises(DockerToolError):
+                docker_tools._validate_timeout(bad)
+
+    def test_since_rejects_flags_spaces_and_control_chars(self) -> None:
+        self.assertEqual(docker_tools._validate_since("10m"), "10m")
+        self.assertEqual(docker_tools._validate_since("2026-01-01T10:00:00Z"), "2026-01-01T10:00:00Z")
+        for bad in ("-5m", "10 m", "1h\n", "", None):
+            with self.subTest(since=bad), self.assertRaises(DockerToolError):
+                docker_tools._validate_since(bad)
+
+    def test_restart_policy_is_closed_list(self) -> None:
+        for ok in docker_tools.RESTART_POLICIES:
+            self.assertEqual(docker_tools._validate_restart_policy(ok), ok)
+        for bad in ("always-x", "on-failure:3", "", None):
+            with self.subTest(restart=bad), self.assertRaises(DockerToolError):
+                docker_tools._validate_restart_policy(bad)
+
+    def test_kv_dict_rejects_equals_spaces_flags_and_control_chars(self) -> None:
+        self.assertEqual(docker_tools._validate_kv_dict({"env": "prod=1"}, "labels"), {"env": "prod=1"})
+        self.assertEqual(docker_tools._validate_kv_dict(None, "labels"), {})
+        for bad in ({"a=b": "x"}, {"a b": "x"}, {"-x": "y"}, {"ok": "line\nbreak"}, {"": "x"}, ["k"]):
+            with self.subTest(pairs=bad), self.assertRaises(DockerToolError):
+                docker_tools._validate_kv_dict(bad, "labels")
+
+    def test_subnet_must_be_valid_cidr(self) -> None:
+        self.assertEqual(docker_tools._validate_subnet("172.28.0.0/16"), "172.28.0.0/16")
+        for bad in ("172.28.0.0", "300.1.1.1/8", "10.0.0.0/33", "10.0.0.0/8 --x", 16):
+            with self.subTest(subnet=bad), self.assertRaises(DockerToolError):
+                docker_tools._validate_subnet(bad)
+
+    def test_build_context_confines_dockerfile(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
+            ctx = Path(root, "ctx")
+            ctx.mkdir()
+            Path(ctx, "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
+            Path(root, "outside").write_text("FROM alpine\n", encoding="utf-8")
+            resolved_ctx, dockerfile = docker_tools._resolve_build_context(str(ctx), None)
+            self.assertEqual(resolved_ctx, str(ctx.resolve()))
+            self.assertIsNone(dockerfile)
+            _, dockerfile = docker_tools._resolve_build_context(str(ctx), "Dockerfile")
+            self.assertEqual(dockerfile, str((ctx / "Dockerfile").resolve()))
+            for bad in ("../outside", str(Path(root, "outside")), "missing", "sub/../../outside"):
+                with self.subTest(dockerfile=bad), self.assertRaises(DockerToolError):
+                    docker_tools._resolve_build_context(str(ctx), bad)
+            with self.assertRaises(DockerToolError):
+                docker_tools._resolve_build_context("relative/ctx", None)
+            with self.assertRaises(DockerToolError):
+                docker_tools._resolve_build_context(str(Path(root, "nope")), None)
+
+    def test_build_context_rejects_symlink_escape(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
+            ctx = Path(root, "ctx")
+            ctx.mkdir()
+            Path(root, "outside").write_text("FROM alpine\n", encoding="utf-8")
+            try:
+                Path(ctx, "Dockerfile").symlink_to(Path(root, "outside"))
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks not permitted on this platform")
+            with self.assertRaises(DockerToolError):
+                docker_tools._resolve_build_context(str(ctx), "Dockerfile")
+
+
+class ExtendedContainerTests(DockerToolTestCase):
+    def test_stats_top_diff_use_closed_arguments(self) -> None:
+        mock = self._run_ok()
+        docker_tools.container_operation("stats", target="web")
+        self.assertEqual(self._argv(mock), ["docker", "stats", "--no-stream", "--format", "{{json .}}", "web"])
+        docker_tools.container_operation("top", target="web")
+        self.assertEqual(self._argv(mock), ["docker", "top", "web"])
+        docker_tools.container_operation("diff", target="web")
+        self.assertEqual(self._argv(mock), ["docker", "diff", "web"])
+
+    def test_logs_since_and_timestamps(self) -> None:
+        mock = self._run_ok()
+        docker_tools.container_operation("logs", target="web", tail=5, since="10m", timestamps=True)
+        self.assertEqual(self._argv(mock), ["docker", "logs", "--tail", "5", "--since", "10m", "-t", "web"])
+
+    def test_since_and_timestamps_rejected_outside_logs(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaises(DockerToolError):
+            docker_tools.container_operation("inspect", target="web", since="1h")
+        with self.assertRaises(DockerToolError):
+            docker_tools.container_operation("stats", target="web", timestamps=True)
+        mock.assert_not_called()
+
+    def test_run_restart_labels_hostname_user_timeout(self) -> None:
+        mock = self._run_ok(b"id")
+        docker_tools.run_container(
+            "alpine", restart="unless-stopped", labels={"env": "prod"},
+            hostname="web-1", user="1000:1000", timeout=300,
+        )
+        self.assertEqual(
+            self._argv(mock),
+            ["docker", "run", "-d", "--restart", "unless-stopped", "--label", "env=prod",
+             "--hostname", "web-1", "--user", "1000:1000", "alpine"],
+        )
+        self.assertEqual(mock.call_args.kwargs["timeout"], 300)
+
+    def test_run_rejects_invalid_restart_labels_and_timeout(self) -> None:
+        mock = self._run_ok()
+        for kwargs in (dict(restart="sometimes"), dict(labels={"a=b": "x"}), dict(timeout=900)):
+            with self.subTest(kwargs=kwargs), self.assertRaises(DockerToolError):
+                docker_tools.run_container("alpine", **kwargs)
+        mock.assert_not_called()
+
+    def test_exec_timeout_is_applied(self) -> None:
+        mock = self._run_ok()
+        docker_tools.exec_container("web", ["sleep", "1"], timeout=300)
+        self.assertEqual(mock.call_args.kwargs["timeout"], 300)
+
+
+class ImageExtendedTests(DockerToolTestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.ctx = Path(self._tmp.name, "app")
+        self.ctx.mkdir()
+        Path(self.ctx, "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
+
+    def test_build_arguments_and_default_timeout(self) -> None:
+        mock = self._run_ok()
+        docker_tools.image_operation(
+            "build", context_dir=str(self.ctx), tag="miapp:1.0", build_args={"V": "2"},
+            no_cache=True, pull=True, stage="runtime",
+        )
+        ctx = str(self.ctx.resolve())
+        self.assertEqual(
+            self._argv(mock),
+            ["docker", "build", "-t", "miapp:1.0", "--build-arg", "V=2", "--no-cache", "--pull",
+             "--target", "runtime", ctx],
+        )
+        self.assertEqual(mock.call_args.kwargs["timeout"], docker_tools.BUILD_TIMEOUT_SECONDS)
+        self.assertIs(mock.call_args.kwargs["shell"], False)
+
+    def test_build_with_dockerfile_passes_resolved_path(self) -> None:
+        mock = self._run_ok()
+        docker_tools.image_operation("build", context_dir=str(self.ctx), tag="miapp", dockerfile="Dockerfile")
+        self.assertIn("-f", self._argv(mock))
+
+    def test_build_rejects_escaping_dockerfile_and_missing_tag(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaises(DockerToolError):
+            docker_tools.image_operation("build", context_dir=str(self.ctx), tag="miapp", dockerfile="../x")
+        with self.assertRaises(DockerToolError):
+            docker_tools.image_operation("build", context_dir=str(self.ctx))
+        mock.assert_not_called()
+
+    def test_build_timeout_is_bounded(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaises(DockerToolError):
+            docker_tools.image_operation("build", context_dir=str(self.ctx), tag="miapp", timeout=601)
+        mock.assert_not_called()
+
+    def test_inspect_and_tag(self) -> None:
+        mock = self._run_ok()
+        docker_tools.image_operation("inspect", target="nginx")
+        self.assertEqual(self._argv(mock), ["docker", "image", "inspect", "nginx"])
+        docker_tools.image_operation("tag", source="nginx", target="miapp:latest")
+        self.assertEqual(self._argv(mock), ["docker", "tag", "nginx", "miapp:latest"])
+
+    def test_prune_requires_force(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaisesRegex(DockerToolError, "force=True"):
+            docker_tools.image_operation("prune")
+        docker_tools.image_operation("prune", force=True)
+        self.assertEqual(self._argv(mock), ["docker", "image", "prune", "-f"])
+
+    def test_build_only_params_rejected_for_other_ops(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaises(DockerToolError):
+            docker_tools.image_operation("pull", target="nginx", build_args={"A": "1"})
+        mock.assert_not_called()
+
+    def test_pull_timeout_override(self) -> None:
+        mock = self._run_ok()
+        docker_tools.image_operation("pull", target="nginx", timeout=600)
+        self.assertEqual(mock.call_args.kwargs["timeout"], 600)
+
+
+class ComposeExtendedTests(DockerToolTestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.project = Path(self._tmp.name)
+        (self.project / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+
+    def test_up_with_build_flags(self) -> None:
+        mock = self._run_ok()
+        docker_tools.compose_operation(
+            "up", str(self.project), services=["api"], build=True, force_recreate=True, remove_orphans=True,
+        )
+        self.assertEqual(
+            self._argv(mock),
+            ["docker", "compose", "up", "-d", "--build", "--force-recreate", "--remove-orphans", "api"],
+        )
+        self.assertEqual(mock.call_args.kwargs["timeout"], docker_tools.BUILD_TIMEOUT_SECONDS)
+
+    def test_build_service_no_cache_and_timeout(self) -> None:
+        mock = self._run_ok()
+        docker_tools.compose_operation("build", str(self.project), services=["api"], no_cache=True, timeout=500)
+        self.assertEqual(self._argv(mock), ["docker", "compose", "build", "--no-cache", "api"])
+        self.assertEqual(mock.call_args.kwargs["timeout"], 500)
+
+    def test_lifecycle_operations_argument_lists(self) -> None:
+        mock = self._run_ok()
+        for op in ("pull", "restart", "stop", "start"):
+            with self.subTest(op=op):
+                docker_tools.compose_operation(op, str(self.project), services=["api"])
+                self.assertEqual(self._argv(mock), ["docker", "compose", op, "api"])
+
+    def test_rm_requires_force(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaisesRegex(DockerToolError, "force=True"):
+            docker_tools.compose_operation("rm", str(self.project), services=["api"])
+        docker_tools.compose_operation("rm", str(self.project), services=["api"], force=True)
+        self.assertEqual(self._argv(mock)[:4], ["docker", "compose", "rm", "-f"])
+
+    def test_exec_uses_no_tty_and_argv_list(self) -> None:
+        mock = self._run_ok(b"ok")
+        result = docker_tools.compose_operation(
+            "exec", str(self.project), service="api", command=["pytest", "-q"],
+        )
+        self.assertEqual(self._argv(mock), ["docker", "compose", "exec", "-T", "api", "pytest", "-q"])
+        self.assertEqual(result["exit_code"], 0)
+
+    def test_exec_rejects_flat_string_and_bad_service(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaises(DockerToolError):
+            docker_tools.compose_operation("exec", str(self.project), service="api", command="pytest -q")
+        with self.assertRaises(DockerToolError):
+            docker_tools.compose_operation("exec", str(self.project), service="-x", command=["ls"])
+        mock.assert_not_called()
+
+
+class NetworkVolumeTests(DockerToolTestCase):
+    def test_network_create_with_driver_subnet_internal(self) -> None:
+        mock = self._run_ok()
+        docker_tools.network_operation(
+            "create", target="app-net", driver="bridge", subnet="172.28.0.0/16", internal=True,
+        )
+        self.assertEqual(
+            self._argv(mock),
+            ["docker", "network", "create", "--driver", "bridge", "--subnet", "172.28.0.0/16", "--internal", "app-net"],
+        )
+
+    def test_network_rejects_invalid_subnet_and_force_outside_prune(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaises(DockerToolError):
+            docker_tools.network_operation("create", target="n", subnet="not-a-cidr")
+        with self.assertRaises(DockerToolError):
+            docker_tools.network_operation("rm", target="n", force=True)
+        mock.assert_not_called()
+
+    def test_network_prune_requires_force(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaisesRegex(DockerToolError, "force=True"):
+            docker_tools.network_operation("prune")
+        docker_tools.network_operation("prune", force=True)
+        self.assertEqual(self._argv(mock), ["docker", "network", "prune", "-f"])
+
+    def test_network_ls_inspect_rm(self) -> None:
+        mock = self._run_ok()
+        docker_tools.network_operation("ls")
+        self.assertEqual(self._argv(mock), ["docker", "network", "ls", "--no-trunc", "--format", "{{json .}}"])
+        docker_tools.network_operation("inspect", target="app-net")
+        self.assertEqual(self._argv(mock), ["docker", "network", "inspect", "app-net"])
+        docker_tools.network_operation("rm", target="app-net")
+        self.assertEqual(self._argv(mock), ["docker", "network", "rm", "app-net"])
+
+    def test_volume_create_with_driver_and_labels(self) -> None:
+        mock = self._run_ok()
+        docker_tools.volume_operation("create", target="pg-data", labels={"app": "db"})
+        self.assertEqual(self._argv(mock), ["docker", "volume", "create", "--label", "app=db", "pg-data"])
+
+    def test_volume_rm_force_optional_and_prune_requires_force(self) -> None:
+        mock = self._run_ok()
+        docker_tools.volume_operation("rm", target="pg-data", force=True)
+        self.assertEqual(self._argv(mock), ["docker", "volume", "rm", "-f", "pg-data"])
+        with self.assertRaisesRegex(DockerToolError, "force=True"):
+            docker_tools.volume_operation("prune")
+        docker_tools.volume_operation("prune", force=True)
+        self.assertEqual(self._argv(mock), ["docker", "volume", "prune", "-f"])
+
+    def test_volume_rejects_bad_labels_and_unknown_op(self) -> None:
+        mock = self._run_ok()
+        with self.assertRaises(DockerToolError):
+            docker_tools.volume_operation("create", target="v", labels={"bad key": "x"})
+        with self.assertRaises(DockerToolError):
+            docker_tools.volume_operation("mount", target="v")
         mock.assert_not_called()
 
 
