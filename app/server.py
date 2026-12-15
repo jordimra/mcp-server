@@ -21,6 +21,9 @@ logging.basicConfig(
 )
 log = logging.getLogger("mcp-server")
 
+# Tiempo máximo para cerrar conexiones MCP abiertas al parar el servicio; evita que systemd espere sin fin.
+GRACEFUL_SHUTDOWN_SECONDS = 5
+
 mcp = MCPServer("ubuntu-shared-tools", log_level=os.environ.get("MCP_LOG_LEVEL", "INFO").upper())
 
 
@@ -159,17 +162,20 @@ async def _docker_audited(tool: str, operation: str, target: str | None, fn, *ar
 
 @mcp.tool()
 async def docker_container(
-    operation: Literal["ps", "inspect", "logs", "start", "stop", "restart", "rm"],
+    operation: Literal["ps", "inspect", "logs", "start", "stop", "restart", "rm", "stats", "top", "diff"],
     target: str | None = None,
     all: bool = False,
     tail: int = 100,
     force: bool = False,
     timeout: int | None = None,
+    since: str | None = None,
+    timestamps: bool = False,
 ) -> dict[str, Any]:
-    """Container operations: ps (all=true includes stopped), inspect, logs (tail 1..1000), start, stop, restart, rm (force=true required to remove a running container)."""
+    """Container operations: ps (all=true includes stopped), inspect, logs (tail 1..1000; since e.g. '10m'; timestamps=true), start, stop, restart, rm (force=true required for a running container), stats (--no-stream), top, diff. timeout 1..600 s."""
     return await _docker_audited(
         "docker_container", operation, target, docker_tools.container_operation,
         operation, target, all=all, tail=tail, force=force, timeout=timeout,
+        since=since, timestamps=timestamps,
     )
 
 
@@ -185,12 +191,18 @@ async def docker_run(
     remove: bool = False,
     network: str | None = None,
     workdir: str | None = None,
+    restart: Literal["no", "always", "unless-stopped", "on-failure"] | None = None,
+    labels: dict[str, str] | None = None,
+    hostname: str | None = None,
+    user: str | None = None,
+    timeout: int | None = None,
 ) -> dict[str, Any]:
-    """Create and start a container from structured parameters. ports: 'host:container[/tcp|udp]'; volumes: 'src:/dst[:ro|rw]'; command: argv list."""
+    """Create and start a container from structured parameters. ports: 'host:container[/tcp|udp]'; volumes: 'src:/dst[:ro|rw]'; command: argv list; restart policy; labels; hostname; user; timeout 1..600 s."""
     return await _docker_audited(
         "docker_run", "run", image, docker_tools.run_container,
         image, name=name, command=command, ports=ports, env=env, volumes=volumes,
         detach=detach, remove=remove, network=network, workdir=workdir,
+        restart=restart, labels=labels, hostname=hostname, user=user, timeout=timeout,
     )
 
 
@@ -201,39 +213,92 @@ async def docker_exec(
     workdir: str | None = None,
     user: str | None = None,
     env: dict[str, str] | None = None,
+    timeout: int | None = None,
 ) -> dict[str, Any]:
-    """Run a non-interactive command (argv list, no shell, no TTY) inside a running container. Returns exit_code, stdout, stderr."""
+    """Run a non-interactive command (argv list, no shell, no TTY) inside a running container. Returns exit_code, stdout, stderr. timeout 1..600 s."""
     return await _docker_audited(
         "docker_exec", "exec", container, docker_tools.exec_container,
-        container, command, workdir=workdir, user=user, env=env,
+        container, command, workdir=workdir, user=user, env=env, timeout=timeout,
     )
 
 
 @mcp.tool()
 async def docker_image(
-    operation: Literal["images", "pull", "rmi"],
+    operation: Literal["images", "pull", "rmi", "inspect", "build", "tag", "prune"],
     target: str | None = None,
     force: bool = False,
+    timeout: int | None = None,
+    source: str | None = None,
+    context_dir: str | None = None,
+    tag: str | None = None,
+    dockerfile: str | None = None,
+    build_args: dict[str, str] | None = None,
+    no_cache: bool = False,
+    pull: bool = False,
+    stage: str | None = None,
 ) -> dict[str, Any]:
-    """Image operations: images (list), pull (image reference), rmi (force=true required to force removal)."""
+    """Image operations: images, pull, rmi (force=true to force), inspect, build (context_dir absolute existing dir, tag required, optional dockerfile confined to context_dir, build_args, no_cache, pull, stage; timeout up to 600 s), tag (source -> target), prune (force=true required)."""
     return await _docker_audited(
-        "docker_image", operation, target, docker_tools.image_operation,
-        operation, target, force=force,
+        "docker_image", operation, target or source or tag, docker_tools.image_operation,
+        operation, target, force=force, timeout=timeout, source=source, context_dir=context_dir,
+        tag=tag, dockerfile=dockerfile, build_args=build_args, no_cache=no_cache, pull=pull, stage=stage,
     )
 
 
 @mcp.tool()
 async def docker_compose(
-    operation: Literal["ps", "up", "down", "logs"],
+    operation: Literal["ps", "up", "down", "logs", "build", "pull", "restart", "stop", "start", "rm", "exec"],
     project_dir: str,
     services: list[str] | None = None,
     tail: int = 100,
     volumes: bool = False,
+    timeout: int | None = None,
+    build: bool = False,
+    force_recreate: bool = False,
+    remove_orphans: bool = False,
+    no_cache: bool = False,
+    pull: bool = False,
+    force: bool = False,
+    service: str | None = None,
+    command: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Compose operations on an absolute project directory containing a compose file: ps, up (-d), down, logs. volumes=true removes volumes on down."""
+    """Compose operations on an absolute project directory with a compose file: ps, up (-d; build, force_recreate, remove_orphans), down (volumes=true removes volumes), logs, build (no_cache, pull), pull, restart, stop, start, rm (force=true required), exec (service + command argv, no TTY). timeout 1..600 s."""
     return await _docker_audited(
         "docker_compose", operation, project_dir, docker_tools.compose_operation,
-        operation, project_dir, services=services, tail=tail, volumes=volumes,
+        operation, project_dir, services=services, tail=tail, volumes=volumes, timeout=timeout,
+        build=build, force_recreate=force_recreate, remove_orphans=remove_orphans,
+        no_cache=no_cache, pull=pull, force=force, service=service, command=command,
+    )
+
+
+@mcp.tool()
+async def docker_network(
+    operation: Literal["ls", "inspect", "create", "rm", "prune"],
+    target: str | None = None,
+    driver: str | None = None,
+    subnet: str | None = None,
+    internal: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Network operations: ls, inspect, create (driver, subnet CIDR, internal), rm, prune (force=true required)."""
+    return await _docker_audited(
+        "docker_network", operation, target, docker_tools.network_operation,
+        operation, target, driver=driver, subnet=subnet, internal=internal, force=force,
+    )
+
+
+@mcp.tool()
+async def docker_volume(
+    operation: Literal["ls", "inspect", "create", "rm", "prune"],
+    target: str | None = None,
+    driver: str | None = None,
+    labels: dict[str, str] | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Volume operations: ls, inspect, create (driver, labels), rm (force=true optional), prune (force=true required)."""
+    return await _docker_audited(
+        "docker_volume", operation, target, docker_tools.volume_operation,
+        operation, target, driver=driver, labels=labels, force=force,
     )
 
 
@@ -315,7 +380,13 @@ def main() -> None:
 
     log.info("MCP server listening on %s:%s/mcp", host, port)
     log.info("Allowed filesystem roots: %s", filesystem.allowed_roots())
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
+    )
 
 
 if __name__ == "__main__":

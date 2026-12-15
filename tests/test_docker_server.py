@@ -70,6 +70,42 @@ class DockerToolsRegisteredTests(unittest.TestCase):
                         self.assertIsInstance(result, dict)
 
 
+class SevenDockerToolsTests(unittest.TestCase):
+    def test_all_seven_docker_tools_registered_and_audited(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as project:
+            Path(project, "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as ctx:
+                Path(ctx, "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
+                calls = [
+                    ("docker_container", server.docker_container("stats", target="web")),
+                    ("docker_run", server.docker_run("alpine", restart="no", labels={"a": "b"})),
+                    ("docker_exec", server.docker_exec("web", ["ls"], timeout=60)),
+                    ("docker_image", server.docker_image("build", context_dir=ctx, tag="app:1")),
+                    ("docker_compose", server.docker_compose("exec", project, service="api", command=["ls"])),
+                    ("docker_network", server.docker_network("ls")),
+                    ("docker_volume", server.docker_volume("ls")),
+                ]
+                with patch.dict(os.environ, PASSTHROUGH, clear=True):
+                    for tool, coro in calls:
+                        with self.subTest(tool=tool), patch(PATCH_RUN, return_value=_completed()):
+                            with self.assertLogs("mcp-server", level="INFO") as logs:
+                                result = asyncio.run(coro)
+                            self.assertIsInstance(result, dict)
+                            self.assertTrue(any(tool in r and "result=ok" in r for r in logs.output))
+                            self.assertNotIn(TOKEN, "\n".join(logs.output))
+
+    def test_new_tools_reject_missing_bearer_before_reaching_tools(self) -> None:
+        reached: list[str] = []
+
+        async def inner(scope, receive, send):
+            reached.append(scope["path"])
+
+        app = server.BearerAuthMiddleware(inner, TOKEN)
+        status, _ = _asgi_request(app, [(b"authorization", b"Bearer wrong")])
+        self.assertEqual(status, 401)
+        self.assertEqual(reached, [])
+
+
 class DockerAuditTests(unittest.TestCase):
     def test_success_is_audited_with_required_fields(self) -> None:
         with patch(PATCH_RUN, return_value=_completed()), patch.dict(os.environ, PASSTHROUGH, clear=True):
