@@ -67,8 +67,15 @@ for dir in "${ROOT_LIST[@]}"; do
 	fi
 done
 
-apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip acl openssl
+REQUIRED_PACKAGES=(python3-venv python3-pip acl openssl)
+MISSING_PACKAGES=()
+for pkg in "${REQUIRED_PACKAGES[@]}"; do
+	dpkg -s "$pkg" >/dev/null 2>&1 || MISSING_PACKAGES+=("$pkg")
+done
+if [[ ${#MISSING_PACKAGES[@]} -gt 0 ]]; then
+	apt-get update
+	DEBIAN_FRONTEND=noninteractive apt-get install -y "${MISSING_PACKAGES[@]}"
+fi
 
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 	useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
