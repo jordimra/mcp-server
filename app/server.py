@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from mcp.server import MCPServer
+
+from . import filesystem, memory
+
+logging.basicConfig(
+    level=os.environ.get("MCP_LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("mcp-server")
+
+mcp = MCPServer("ubuntu-shared-tools", log_level=os.environ.get("MCP_LOG_LEVEL", "INFO").upper())
+
+
+# Memory tools: one shared SQLite knowledge graph for all connected clients.
+
+@mcp.tool()
+def memory_create_entity(name: str, entity_type: str = "concept", observations: list[str] | None = None) -> dict[str, Any]:
+    """Create an entity in shared persistent memory, optionally with initial observations."""
+    return memory.create_entity(name, entity_type, observations)
+
+
+@mcp.tool()
+def memory_add_observations(name: str, observations: list[str]) -> dict[str, Any]:
+    """Append observations to an existing memory entity."""
+    return memory.add_observations(name, observations)
+
+
+@mcp.tool()
+def memory_create_relation(source: str, target: str, relation_type: str) -> dict[str, str]:
+    """Create a directed relation between two existing memory entities."""
+    return memory.create_relation(source, target, relation_type)
+
+
+@mcp.tool()
+def memory_search(query: str, limit: int = 20) -> list[dict[str, Any]]:
+    """Search shared memory by entity name, type, or observation text."""
+    return memory.search_memory(query, limit)
+
+
+@mcp.tool()
+def memory_open_entity(name: str) -> dict[str, Any]:
+    """Retrieve an entity, all its observations, and its incoming/outgoing relations."""
+    return memory.open_entity(name)
+
+
+@mcp.tool()
+def memory_delete_entity(name: str) -> dict[str, str]:
+    """Delete an entity and its associated observations and relations."""
+    return memory.delete_entity(name)
+
+
+# Filesystem tools: every path is checked against the three configured roots.
+
+@mcp.tool()
+def fs_read_file(path: str) -> str:
+    """Read a UTF-8 text file inside an authorized directory (maximum 5 MiB)."""
+    return filesystem.read_file(path)
+
+
+@mcp.tool()
+def fs_read_multiple_files(paths: list[str]) -> str:
+    """Read several UTF-8 text files inside authorized directories."""
+    return filesystem.read_multiple_files(paths)
+
+
+@mcp.tool()
+def fs_write_file(path: str, content: str, overwrite: bool = False) -> str:
+    """Write a UTF-8 file. Existing files are protected unless overwrite=true."""
+    return filesystem.write_file(path, content, overwrite)
+
+
+@mcp.tool()
+def fs_edit_file(path: str, old_text: str, new_text: str) -> str:
+    """Replace one exact, unique text occurrence in an authorized file."""
+    return filesystem.edit_file(path, old_text, new_text)
+
+
+@mcp.tool()
+def fs_list_directory(path: str) -> list[dict[str, str]]:
+    """List files and directories at an authorized absolute path."""
+    return filesystem.list_directory(path)
+
+
+@mcp.tool()
+def fs_directory_tree(path: str, max_depth: int = 3) -> str:
+    """Render a directory tree, skipping common dependency and VCS directories."""
+    return filesystem.directory_tree(path, max_depth)
+
+
+@mcp.tool()
+def fs_search_files(path: str, query: str, search_content: bool = False, max_results: int = 50) -> list[dict[str, str]]:
+    """Search filenames, optionally UTF-8 file contents, below an authorized directory."""
+    return filesystem.search_files(path, query, search_content, max_results)
+
+
+@mcp.tool()
+def fs_get_file_info(path: str) -> dict[str, Any]:
+    """Return metadata for an authorized file or directory."""
+    return filesystem.get_file_info(path)
+
+
+class BearerAuthMiddleware:
+    """Small static bearer-token gate for the LAN-hosted MCP endpoint."""
+
+    def __init__(self, app, token: str):
+        self.app = app
+        self.expected = f"Bearer {token}".encode("utf-8")
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if path == "/healthz":
+            body = b'{"status":"ok","service":"ubuntu-shared-tools"}'
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        if path == "/mcp":
+            headers = {k.lower(): v for k, v in scope.get("headers", [])}
+            supplied = headers.get(b"authorization", b"")
+            if not hmac.compare_digest(supplied, self.expected):
+                body = b'{"error":"unauthorized"}'
+                await send({
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                        (b"www-authenticate", b"Bearer"),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+                return
+
+        await self.app(scope, receive, send)
+
+
+def main() -> None:
+    memory.init_db()
+    token = os.environ.get("MCP_BEARER_TOKEN", "").strip()
+    if len(token) < 32:
+        raise RuntimeError("MCP_BEARER_TOKEN no está configurado o es demasiado corto.")
+
+    host = os.environ.get("MCP_HOST", "0.0.0.0")
+    port = int(os.environ.get("MCP_PORT", "8000"))
+
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        json_response=True,
+        stateless_http=True,
+        host=host,
+    )
+    app = BearerAuthMiddleware(mcp_app, token)
+
+    log.info("MCP server listening on %s:%s/mcp", host, port)
+    log.info("Allowed filesystem roots: %s", filesystem.allowed_roots())
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

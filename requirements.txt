@@ -1,0 +1,2 @@
+mcp[cli]>=2.0,<3
+uvicorn[standard]>=0.34,<1

@@ -1,0 +1,21 @@
+schema: spec-driven
+
+context: |
+  Escribe todos los artefactos y especificaciones en español.
+  Servidor MCP de producción en Ubuntu 24.04 (Python 3.12+) ejecutado como servicio systemd (`mcp-server`) bajo el usuario `mcpserver`.
+  No incluir tokens, secretos ni archivos de datos locales (`data/`, `*.db`, `*.env`) en el repositorio.
+  Cualquier cambio en herramientas filesystem debe preservar la validación estricta de rutas dentro de `MCP_ALLOWED_ROOTS` y rechazar escapes por enlaces simbólicos.
+
+rules:
+  proposal:
+    - Indicar explícitamente qué queda fuera de alcance y los riesgos de seguridad o despliegue.
+  tasks:
+    - Incluir tareas verificables y especificar comprobaciones en entorno aislado antes de tocar producción.
+
+operations:
+  apply:
+    guidance:
+      - No modificar requisitos aprobados ni debilitar controles de autenticación o allowlist sin aprobación explícita.
+  archive:
+    guidance:
+      - Verificar `openspec validate --all` y resumir el resultado antes de archivar.
