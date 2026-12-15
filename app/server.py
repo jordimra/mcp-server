@@ -13,7 +13,7 @@ from typing import Any, Literal
 import uvicorn
 from mcp.server import MCPServer
 
-from . import filesystem, git_tools, memory
+from . import docker_tools, filesystem, git_tools, memory
 
 logging.basicConfig(
     level=os.environ.get("MCP_LOG_LEVEL", "INFO"),
@@ -137,6 +137,104 @@ async def git_repo(
             "git_repo operation=%s path=%s result=%s duration_ms=%d client=%s",
             operation, path, outcome, duration_ms, client,
         )
+
+
+# Docker tools: closed operations through the docker CLI (shell=False), each call audited.
+
+async def _docker_audited(tool: str, operation: str, target: str | None, fn, *args, **kwargs) -> dict[str, Any]:
+    started = time.monotonic()
+    client = _client_ctx.get()
+    outcome = "error"
+    try:
+        result = await asyncio.to_thread(fn, *args, **kwargs)
+        outcome = "ok"
+        return result
+    finally:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        log.info(
+            "%s operation=%s target=%s result=%s duration_ms=%d client=%s",
+            tool, operation, target or "-", outcome, duration_ms, client,
+        )
+
+
+@mcp.tool()
+async def docker_container(
+    operation: Literal["ps", "inspect", "logs", "start", "stop", "restart", "rm"],
+    target: str | None = None,
+    all: bool = False,
+    tail: int = 100,
+    force: bool = False,
+    timeout: int | None = None,
+) -> dict[str, Any]:
+    """Container operations: ps (all=true includes stopped), inspect, logs (tail 1..1000), start, stop, restart, rm (force=true required to remove a running container)."""
+    return await _docker_audited(
+        "docker_container", operation, target, docker_tools.container_operation,
+        operation, target, all=all, tail=tail, force=force, timeout=timeout,
+    )
+
+
+@mcp.tool()
+async def docker_run(
+    image: str,
+    name: str | None = None,
+    command: list[str] | None = None,
+    ports: list[str] | None = None,
+    env: dict[str, str] | None = None,
+    volumes: list[str] | None = None,
+    detach: bool = True,
+    remove: bool = False,
+    network: str | None = None,
+    workdir: str | None = None,
+) -> dict[str, Any]:
+    """Create and start a container from structured parameters. ports: 'host:container[/tcp|udp]'; volumes: 'src:/dst[:ro|rw]'; command: argv list."""
+    return await _docker_audited(
+        "docker_run", "run", image, docker_tools.run_container,
+        image, name=name, command=command, ports=ports, env=env, volumes=volumes,
+        detach=detach, remove=remove, network=network, workdir=workdir,
+    )
+
+
+@mcp.tool()
+async def docker_exec(
+    container: str,
+    command: list[str],
+    workdir: str | None = None,
+    user: str | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run a non-interactive command (argv list, no shell, no TTY) inside a running container. Returns exit_code, stdout, stderr."""
+    return await _docker_audited(
+        "docker_exec", "exec", container, docker_tools.exec_container,
+        container, command, workdir=workdir, user=user, env=env,
+    )
+
+
+@mcp.tool()
+async def docker_image(
+    operation: Literal["images", "pull", "rmi"],
+    target: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Image operations: images (list), pull (image reference), rmi (force=true required to force removal)."""
+    return await _docker_audited(
+        "docker_image", operation, target, docker_tools.image_operation,
+        operation, target, force=force,
+    )
+
+
+@mcp.tool()
+async def docker_compose(
+    operation: Literal["ps", "up", "down", "logs"],
+    project_dir: str,
+    services: list[str] | None = None,
+    tail: int = 100,
+    volumes: bool = False,
+) -> dict[str, Any]:
+    """Compose operations on an absolute project directory containing a compose file: ps, up (-d), down, logs. volumes=true removes volumes on down."""
+    return await _docker_audited(
+        "docker_compose", operation, project_dir, docker_tools.compose_operation,
+        operation, project_dir, services=services, tail=tail, volumes=volumes,
+    )
 
 
 class BearerAuthMiddleware:

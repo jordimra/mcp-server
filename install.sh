@@ -46,6 +46,14 @@ for dir in "$APP_DIR" "${RAW_ROOTS[@]}"; do
 		echo "Créalo o corrige MCP_ALLOWED_ROOTS antes de continuar." >&2
 		exit 1
 	fi
+	real_dir="$(readlink -f "$dir")"
+	case "$real_dir" in
+		/|/bin|/boot|/dev|/etc|/lib|/lib64|/proc|/run|/sbin|/sys|/usr|/var|/bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib64/*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/*|/var/*)
+			echo "Ruta no permitida para ACLs del sistema: $dir (resuelta a $real_dir)." >&2
+			echo "Corrige MCP_ALLOWED_ROOTS: usa solo directorios de trabajo concretos." >&2
+			exit 1
+			;;
+	esac
 	seen=false
 	for existing in "${ROOT_LIST[@]:-}"; do
 		if [[ "$existing" == "$dir" ]]; then
@@ -67,11 +75,26 @@ for dir in "${ROOT_LIST[@]}"; do
 	fi
 done
 
-apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip acl openssl
+REQUIRED_PACKAGES=(python3-venv python3-pip acl openssl)
+MISSING_PACKAGES=()
+for pkg in "${REQUIRED_PACKAGES[@]}"; do
+	dpkg -s "$pkg" >/dev/null 2>&1 || MISSING_PACKAGES+=("$pkg")
+done
+if [[ ${#MISSING_PACKAGES[@]} -gt 0 ]]; then
+	apt-get update
+	DEBIAN_FRONTEND=noninteractive apt-get install -y "${MISSING_PACKAGES[@]}"
+fi
 
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 	useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+
+DOCKER_GROUP_LINE="# docker group not present at install time"
+if getent group docker >/dev/null 2>&1; then
+	usermod -aG docker "$SERVICE_USER"
+	DOCKER_GROUP_LINE="SupplementaryGroups=docker"
+else
+	echo "AVISO: el grupo 'docker' no existe. Las herramientas Docker requieren instalar Docker y ejecutar de nuevo este script." >&2
 fi
 
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$APP_DIR/data" "$APP_DIR/logs"
@@ -106,12 +129,15 @@ sed \
 	-e "s|__APP_DIR__|${APP_DIR}|g" \
 	-e "s|__PROTECT_HOME__|${PROTECT_HOME}|g" \
 	-e "s|__READ_WRITE_PATHS__|${READ_WRITE_PATHS}|g" \
+	-e "s|__DOCKER_GROUP_LINE__|${DOCKER_GROUP_LINE}|g" \
 	"$APP_DIR/mcp-server.service" > "$SERVICE_FILE"
 chmod 0644 "$SERVICE_FILE"
 
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/data" "$APP_DIR/logs"
 systemctl daemon-reload
-systemctl enable --now mcp-server
+systemctl enable mcp-server
+# restart (not --now): supplementary group changes only apply to a freshly started process.
+systemctl restart mcp-server
 
 EFFECTIVE_PORT="$(grep '^MCP_PORT=' "$ENV_FILE" | cut -d= -f2- | tr -d '\r')"
 EFFECTIVE_PORT="${EFFECTIVE_PORT:-$MCP_PORT}"
