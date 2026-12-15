@@ -112,24 +112,31 @@ def fs_get_file_info(path: str) -> dict[str, Any]:
     return filesystem.get_file_info(path)
 
 
-# Git tool: one fixed repository configured on the server (MCP_GIT_REPO_PATH); clients cannot choose paths or commands.
+# Git tool: fixed operations on any repository given by absolute path; no shell, no free-form arguments.
 
 _client_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_client", default="desconocido")
 
 
 @mcp.tool()
-async def git_repo(operation: Literal["status", "log", "pull"], limit: int | None = None) -> dict[str, Any]:
-    """Run a fixed Git operation on the server's configured repository: status, log (limit 1..max), or pull (fast-forward only)."""
+async def git_repo(
+    operation: Literal["status", "log", "pull"],
+    path: str,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Run status, log (limit 1..50, default 10), or pull (fast-forward only) on the Git repository at an absolute path."""
     started = time.monotonic()
     client = _client_ctx.get()
     outcome = "error"
     try:
-        result = await asyncio.to_thread(git_tools.run_operation, operation, limit)
+        result = await asyncio.to_thread(git_tools.run_operation, operation, path, limit)
         outcome = "ok"
         return result
     finally:
         duration_ms = int((time.monotonic() - started) * 1000)
-        log.info("git_repo operation=%s result=%s duration_ms=%d client=%s", operation, outcome, duration_ms, client)
+        log.info(
+            "git_repo operation=%s path=%s result=%s duration_ms=%d client=%s",
+            operation, path, outcome, duration_ms, client,
+        )
 
 
 class BearerAuthMiddleware:

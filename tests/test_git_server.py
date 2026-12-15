@@ -64,16 +64,15 @@ class GitToolAuditTests(unittest.TestCase):
         captured: list[str] = []
 
         async def inner(scope, receive, send):
-            # Simulates the authenticated /mcp path invoking the git tool.
             with self.assertRaises(Exception):
-                await server.git_repo("log", 999)  # out-of-range -> error path, still audited
+                await server.git_repo("log", str(Path.cwd()), 999)  # out-of-range -> error path, still audited
             captured.append("done")
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": b""})
 
         app = server.BearerAuthMiddleware(inner, TOKEN)
         headers = [(b"authorization", f"Bearer {TOKEN}".encode()), (b"user-agent", b"test-client/1.0")]
-        with patch.dict(os.environ, {"MCP_GIT_REPO_PATH": str(Path.cwd()), "MCP_GIT_EXPECTED_REMOTE": "r"}, clear=True):
+        with patch.dict(os.environ, PASSTHROUGH, clear=True):
             with self.assertLogs("mcp-server", level="INFO") as logs:
                 _asgi_request(app, headers)
 
@@ -90,12 +89,10 @@ class GitToolSuccessAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             repo = Path(tmp) / "repo"
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://example.invalid/r.git"], check=True)
-            env = {**PASSTHROUGH, "MCP_GIT_REPO_PATH": str(repo), "MCP_GIT_EXPECTED_REMOTE": "https://example.invalid/r.git"}
-            with patch.dict(os.environ, env, clear=True):
+            with patch.dict(os.environ, PASSTHROUGH, clear=True):
                 with self.assertLogs("mcp-server", level="INFO") as logs:
-                    asyncio.run(server.git_repo("status"))
-            self.assertTrue(any("operation=status result=ok" in r for r in logs.output))
+                    asyncio.run(server.git_repo("status", str(repo)))
+            self.assertTrue(any("operation=status" in r and "result=ok" in r for r in logs.output))
             gc.collect()
 
 

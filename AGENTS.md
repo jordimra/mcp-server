@@ -17,17 +17,6 @@ Referencia disponible en `.env.example`:
 - `MCP_HOST` / `MCP_PORT`: Dirección y puerto del servidor (por defecto: `0.0.0.0:8000`).
 - `MCP_DB_PATH`: Ruta a la base de datos SQLite (por defecto: `<BASE_DIR>/data/memory.db`).
 - `MCP_LOG_LEVEL`: Nivel de logging (por defecto: `INFO`).
-- `MCP_GIT_REPO_PATH`: Ruta absoluta al único repositorio Git que expone `git_repo`. Obligatoria para usar la herramienta.
-- `MCP_GIT_EXPECTED_REMOTE`: URL exacta esperada del remoto (sin credenciales). Obligatoria; si no coincide, la herramienta no opera.
-- `MCP_GIT_REMOTE_NAME`: Nombre del remoto a validar y usar en `pull` (por defecto: `origin`).
-- `MCP_GIT_TIMEOUT_SECONDS` (1–60, por defecto `15`), `MCP_GIT_MAX_OUTPUT_BYTES` (por defecto `65536`), `MCP_GIT_LOG_DEFAULT_LIMIT` (por defecto `10`), `MCP_GIT_LOG_MAX_LIMIT` (por defecto `50`).
-
-## Herramienta `git_repo`
-
-- Operaciones cerradas: `status`, `log` (parámetro `limit` 1..máximo) y `pull` (siempre `--ff-only`). Sin texto libre ni rutas desde el cliente.
-- Antes de cada operación valida que la ruta es la raíz de un repositorio Git y que el remoto coincide con `MCP_GIT_EXPECTED_REMOTE`.
-- Requiere permisos de lectura (y escritura para `pull`) del usuario `mcpserver` sobre `MCP_GIT_REPO_PATH` y credenciales de solo lectura propias (p. ej. deploy key) si el remoto es privado. Ajustar `ReadWritePaths` del servicio si el repositorio está fuera de las rutas actuales.
-- Cada invocación queda auditada en el log (`operation`, `result`, `duration_ms`, `client`); la cabecera `Authorization` nunca se registra.
 
 ## Autenticación
 
