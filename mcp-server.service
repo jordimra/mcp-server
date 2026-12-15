@@ -13,6 +13,8 @@ EnvironmentFile=/etc/mcp-server.env
 ExecStart=__APP_DIR__/.venv/bin/python -m app.server
 Restart=on-failure
 RestartSec=5
+# Acota la parada: uvicorn cierra en 5 s (GRACEFUL_SHUTDOWN_SECONDS); systemd fuerza SIGKILL a los 15 s.
+TimeoutStopSec=15
 UMask=0027
 
 NoNewPrivileges=true
