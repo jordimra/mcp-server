@@ -21,6 +21,9 @@ logging.basicConfig(
 )
 log = logging.getLogger("mcp-server")
 
+# Tiempo máximo para cerrar conexiones MCP abiertas al parar el servicio; evita que systemd espere sin fin.
+GRACEFUL_SHUTDOWN_SECONDS = 5
+
 mcp = MCPServer("ubuntu-shared-tools", log_level=os.environ.get("MCP_LOG_LEVEL", "INFO").upper())
 
 
@@ -315,7 +318,13 @@ def main() -> None:
 
     log.info("MCP server listening on %s:%s/mcp", host, port)
     log.info("Allowed filesystem roots: %s", filesystem.allowed_roots())
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
+    )
 
 
 if __name__ == "__main__":
