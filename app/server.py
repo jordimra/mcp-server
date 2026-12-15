@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import hmac
 import json
 import logging
 import os
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 from mcp.server import MCPServer
 
-from . import filesystem, memory
+from . import filesystem, git_tools, memory
 
 logging.basicConfig(
     level=os.environ.get("MCP_LOG_LEVEL", "INFO"),
@@ -109,6 +112,26 @@ def fs_get_file_info(path: str) -> dict[str, Any]:
     return filesystem.get_file_info(path)
 
 
+# Git tool: one fixed repository configured on the server (MCP_GIT_REPO_PATH); clients cannot choose paths or commands.
+
+_client_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_client", default="desconocido")
+
+
+@mcp.tool()
+async def git_repo(operation: Literal["status", "log", "pull"], limit: int | None = None) -> dict[str, Any]:
+    """Run a fixed Git operation on the server's configured repository: status, log (limit 1..max), or pull (fast-forward only)."""
+    started = time.monotonic()
+    client = _client_ctx.get()
+    outcome = "error"
+    try:
+        result = await asyncio.to_thread(git_tools.run_operation, operation, limit)
+        outcome = "ok"
+        return result
+    finally:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        log.info("git_repo operation=%s result=%s duration_ms=%d client=%s", operation, outcome, duration_ms, client)
+
+
 class BearerAuthMiddleware:
     """Small static bearer-token gate for the LAN-hosted MCP endpoint."""
 
@@ -149,7 +172,23 @@ class BearerAuthMiddleware:
                 await send({"type": "http.response.body", "body": body})
                 return
 
+            # Authenticated: expose client origin for audit logs (never the Authorization header).
+            ctx_token = _client_ctx.set(_describe_client(scope, headers))
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                _client_ctx.reset(ctx_token)
+            return
+
         await self.app(scope, receive, send)
+
+
+def _describe_client(scope, headers: dict[bytes, bytes]) -> str:
+    client = scope.get("client")
+    ip = client[0] if client else "desconocido"
+    agent = headers.get(b"user-agent", b"").decode("latin-1", "replace")
+    agent = "".join(ch for ch in agent if ch.isprintable())[:80]
+    return f"{ip} ua={agent or '-'}"
 
 
 def main() -> None:
