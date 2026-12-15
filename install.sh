@@ -48,7 +48,7 @@ for dir in "$APP_DIR" "${RAW_ROOTS[@]}"; do
 	fi
 	real_dir="$(readlink -f "$dir")"
 	case "$real_dir" in
-		/|/bin|/boot|/dev|/etc|/lib|/lib64|/proc|/root|/run|/sbin|/sys|/usr|/var|/bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib64/*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/*|/var/*)
+		/|/bin|/boot|/dev|/etc|/lib|/lib64|/proc|/run|/sbin|/sys|/usr|/var|/bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib64/*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/*|/var/*)
 			echo "Ruta no permitida para ACLs del sistema: $dir (resuelta a $real_dir)." >&2
 			echo "Corrige MCP_ALLOWED_ROOTS: usa solo directorios de trabajo concretos." >&2
 			exit 1
