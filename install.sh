@@ -2,9 +2,34 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOCAL_ENV_FILE="$APP_DIR/.env"
 SERVICE_USER="mcpserver"
 ENV_FILE="/etc/mcp-server.env"
 SERVICE_FILE="/etc/systemd/system/mcp-server.service"
+
+if [[ -f "$LOCAL_ENV_FILE" ]]; then
+	while IFS='=' read -r key value || [[ -n "$key" ]]; do
+		key="${key//$'\r'/}"
+		[[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
+		key="${key//[[:space:]]/}"
+		value="${value//$'\r'/}"
+		value="${value#\"}"
+		value="${value%\"}"
+		value="${value#\'}"
+		value="${value%\'}"
+		case "$key" in
+			MCP_HOST|MCP_PORT|MCP_LOG_LEVEL|MCP_ALLOWED_ROOTS)
+				if [[ -z "${!key:-}" && -n "$value" ]]; then
+					printf -v "$key" '%s' "$value"
+				fi
+				;;
+		esac
+	done < "$LOCAL_ENV_FILE"
+fi
+
+MCP_HOST="${MCP_HOST:-0.0.0.0}"
+MCP_PORT="${MCP_PORT:-8000}"
+MCP_LOG_LEVEL="${MCP_LOG_LEVEL:-INFO}"
 ALLOWED_ROOTS="${MCP_ALLOWED_ROOTS:-$APP_DIR}"
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -64,12 +89,12 @@ python3 -m venv "$APP_DIR/.venv"
 if [[ ! -f "$ENV_FILE" ]]; then
 	TOKEN="$(openssl rand -hex 32)"
 	cat > "$ENV_FILE" <<EOF
-MCP_HOST=0.0.0.0
-MCP_PORT=8000
+MCP_HOST=${MCP_HOST}
+MCP_PORT=${MCP_PORT}
 MCP_BEARER_TOKEN=${TOKEN}
 MCP_DB_PATH=${APP_DIR}/data/memory.db
 MCP_ALLOWED_ROOTS=${ALLOWED_ROOTS}
-MCP_LOG_LEVEL=INFO
+MCP_LOG_LEVEL=${MCP_LOG_LEVEL}
 EOF
 	chmod 600 "$ENV_FILE"
 	echo "Se ha generado un token nuevo en $ENV_FILE"
@@ -88,11 +113,14 @@ chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/data" "$APP_DIR/logs"
 systemctl daemon-reload
 systemctl enable --now mcp-server
 
+EFFECTIVE_PORT="$(grep '^MCP_PORT=' "$ENV_FILE" | cut -d= -f2- | tr -d '\r')"
+EFFECTIVE_PORT="${EFFECTIVE_PORT:-$MCP_PORT}"
+
 echo
 echo "MCP Server instalado en: $APP_DIR"
 echo "Raíces autorizadas:      $ALLOWED_ROOTS"
-echo "Endpoint: http://<IP_DEL_SERVIDOR>:8000/mcp"
-echo "Health:   http://<IP_DEL_SERVIDOR>:8000/healthz"
+echo "Endpoint: http://<IP_DEL_SERVIDOR>:${EFFECTIVE_PORT}/mcp"
+echo "Health:   http://<IP_DEL_SERVIDOR>:${EFFECTIVE_PORT}/healthz"
 echo "Token (guárdalo; no lo publiques):"
 grep '^MCP_BEARER_TOKEN=' "$ENV_FILE" | cut -d= -f2-
 echo
