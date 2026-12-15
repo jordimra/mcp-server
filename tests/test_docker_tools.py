@@ -310,6 +310,35 @@ class ComposeOperationTests(DockerToolTestCase):
             docker_tools.compose_operation("up", str(self.project), services=["-x"])
         mock.assert_not_called()
 
+    def test_build_arguments_and_extended_timeout(self) -> None:
+        mock = self._run_ok()
+        docker_tools.compose_operation("build", str(self.project), services=["web"])
+        self.assertEqual(self._argv(mock), ["docker", "compose", "build", "web"])
+        self.assertEqual(mock.call_args.kwargs["timeout"], docker_tools.BUILD_TIMEOUT_SECONDS)
+
+    def test_up_with_build_and_force_recreate(self) -> None:
+        mock = self._run_ok()
+        docker_tools.compose_operation("up", str(self.project), build=True, force_recreate=True)
+        self.assertEqual(
+            self._argv(mock),
+            ["docker", "compose", "up", "-d", "--build", "--force-recreate"],
+        )
+        self.assertEqual(mock.call_args.kwargs["timeout"], docker_tools.BUILD_TIMEOUT_SECONDS)
+
+    def test_up_without_build_keeps_slow_timeout(self) -> None:
+        mock = self._run_ok()
+        docker_tools.compose_operation("up", str(self.project), force_recreate=True)
+        self.assertEqual(self._argv(mock), ["docker", "compose", "up", "-d", "--force-recreate"])
+        self.assertEqual(mock.call_args.kwargs["timeout"], docker_tools.SLOW_TIMEOUT_SECONDS)
+
+    def test_build_and_force_recreate_rejected_outside_up(self) -> None:
+        mock = self._run_ok()
+        for op in ("ps", "build", "down", "logs"):
+            for flag in ("build", "force_recreate"):
+                with self.subTest(operation=op, flag=flag), self.assertRaises(DockerToolError):
+                    docker_tools.compose_operation(op, str(self.project), **{flag: True})
+        mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

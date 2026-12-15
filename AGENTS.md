@@ -36,7 +36,7 @@ Referencia disponible en `.env.example`:
 - **Memory**: `memory_create_entity`, `memory_add_observations`, `memory_create_relation`, `memory_search`, `memory_open_entity`, `memory_delete_entity`.
 - **Filesystem**: `fs_read_file`, `fs_read_multiple_files`, `fs_write_file`, `fs_edit_file`, `fs_list_directory`, `fs_directory_tree`, `fs_search_files`, `fs_get_file_info`.
 - Todas las rutas filesystem se validan contra los directorios autorizados en `MCP_ALLOWED_ROOTS`; rutas fuera de esas raíces lanzan `PermissionError`.
-- **Docker**: `docker_container`, `docker_run`, `docker_exec`, `docker_image`, `docker_compose`. Usan el CLI `docker` con `shell=False`; requieren que `mcpserver` pertenezca al grupo `docker` (lo gestiona `install.sh` mediante `SupplementaryGroups=docker` en la unidad). Flags destructivos explícitos: `force=true` (`rm`, `rmi`) y `volumes=true` (`compose down`). Pertenecer a `docker` equivale a root en el host: no expongas el servidor fuera de la LAN de confianza.
+- **Docker**: `docker_container`, `docker_run`, `docker_exec`, `docker_image`, `docker_compose`. Usan el CLI `docker` con `shell=False`; requieren que `mcpserver` pertenezca al grupo `docker` (lo gestiona `install.sh` mediante `SupplementaryGroups=docker` en la unidad). Flags destructivos explícitos: `force=true` (`rm`, `rmi`) y `volumes=true` (`compose down`). `docker_compose` admite `ps`, `build`, `up`, `down`, `logs`; `build=true` y `force_recreate=true` solo se aceptan con `up` (añaden `--build` y `--force-recreate`). `build` y `up` con `build=true` usan timeout de 300 s. Pertenecer a `docker` equivale a root en el host: no expongas el servidor fuera de la LAN de confianza.
 
 ## Verificaciones rápidas
 

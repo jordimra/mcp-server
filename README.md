@@ -138,7 +138,7 @@ Requiere el binario `docker` (y el plugin `docker compose`) en el host y el daem
 - `docker_run(image, name=None, command=None, ports=None, env=None, volumes=None, detach=True, remove=False, network=None, workdir=None)`: `ports` como `host:contenedor[/tcp|udp]`, `volumes` como `origen:/ruta[:ro|rw]`, `command` como lista de argumentos.
 - `docker_exec(container, command, workdir=None, user=None, env=None)`: `command` debe ser una lista no vacía. Sin TTY ni shell. Devuelve `exit_code`, `stdout` y `stderr`.
 - `docker_image(operation, target=None, force=False)`: `images`, `pull` (timeout 120 s), `rmi` (`force=true` para forzar).
-- `docker_compose(operation, project_dir, services=None, tail=100, volumes=False)`: `ps`, `up` (`-d`), `down`, `logs`. `project_dir` debe ser una ruta absoluta con `compose.yaml` o `docker-compose.yml`. `volumes=true` elimina volúmenes en `down`.
+- `docker_compose(operation, project_dir, services=None, tail=100, volumes=False, build=False, force_recreate=False)`: `ps`, `build` (imágenes, timeout ampliado de 300 s), `up` (`-d`), `down`, `logs`. `project_dir` debe ser una ruta absoluta con `compose.yaml` o `docker-compose.yml`. `volumes=true` elimina volúmenes en `down`. `build=true` (solo `up`) añade `--build`; `force_recreate=true` (solo `up`) añade `--force-recreate`.
 
 Todas las llamadas usan `shell=False`, timeout (30 s; 120 s para `run`, `pull`, `up` y `down`), salida limitada a 64 KiB y auditoría (operación, objetivo, resultado, duración y cliente).
 

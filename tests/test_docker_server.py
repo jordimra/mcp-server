@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import server
+from app import docker_tools, server
 
 TOKEN = "t" * 40
 PASSTHROUGH = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "HOME", "USERPROFILE") if k in os.environ}
@@ -96,6 +96,24 @@ class DockerAuditTests(unittest.TestCase):
                 with self.assertLogs("mcp-server", level="INFO") as logs:
                     asyncio.run(server.docker_compose("ps", project))
         self.assertTrue(any("docker_compose" in r and "result=ok" in r for r in logs.output))
+
+    def test_compose_build_and_up_with_flags_call_docker(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as project:
+            Path(project, "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+            with patch(PATCH_RUN, return_value=_completed()) as run, patch.dict(os.environ, PASSTHROUGH, clear=True):
+                with self.assertLogs("mcp-server", level="INFO"):
+                    asyncio.run(server.docker_compose("build", project))
+                    self.assertEqual(run.call_args.args[0], ["docker", "compose", "build"])
+                    self.assertEqual(run.call_args.kwargs["timeout"], docker_tools.BUILD_TIMEOUT_SECONDS)
+                    asyncio.run(server.docker_compose("up", project, build=True, force_recreate=True))
+                    self.assertEqual(
+                        run.call_args.args[0],
+                        ["docker", "compose", "up", "-d", "--build", "--force-recreate"],
+                    )
+            with patch(PATCH_RUN, return_value=_completed()), patch.dict(os.environ, PASSTHROUGH, clear=True):
+                with self.assertLogs("mcp-server", level="INFO"):
+                    with self.assertRaises(ValueError):
+                        asyncio.run(server.docker_compose("ps", project, build=True))
 
 
 if __name__ == "__main__":

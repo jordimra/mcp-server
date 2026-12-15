@@ -224,16 +224,19 @@ async def docker_image(
 
 @mcp.tool()
 async def docker_compose(
-    operation: Literal["ps", "up", "down", "logs"],
+    operation: Literal["ps", "build", "up", "down", "logs"],
     project_dir: str,
     services: list[str] | None = None,
     tail: int = 100,
     volumes: bool = False,
+    build: bool = False,
+    force_recreate: bool = False,
 ) -> dict[str, Any]:
-    """Compose operations on an absolute project directory containing a compose file: ps, up (-d), down, logs. volumes=true removes volumes on down."""
+    """Compose operations on an absolute project directory containing a compose file: ps, build, up (-d), down, logs. volumes=true removes volumes on down. build=true (up only) adds --build; force_recreate=true (up only) adds --force-recreate. build uses an extended timeout."""
     return await _docker_audited(
         "docker_compose", operation, project_dir, docker_tools.compose_operation,
         operation, project_dir, services=services, tail=tail, volumes=volumes,
+        build=build, force_recreate=force_recreate,
     )
 
 

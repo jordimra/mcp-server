@@ -7,7 +7,7 @@ from typing import Any
 
 CONTAINER_OPERATIONS = ("ps", "inspect", "logs", "start", "stop", "restart", "rm")
 IMAGE_OPERATIONS = ("images", "pull", "rmi")
-COMPOSE_OPERATIONS = ("ps", "up", "down", "logs")
+COMPOSE_OPERATIONS = ("ps", "build", "up", "down", "logs")
 COMPOSE_FILE_NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 
 MAX_OUTPUT_BYTES = 65536
@@ -17,6 +17,7 @@ TAIL_MIN = 1
 TAIL_MAX = 1000
 FAST_TIMEOUT_SECONDS = 30
 SLOW_TIMEOUT_SECONDS = 120
+BUILD_TIMEOUT_SECONDS = 300
 
 # Identifiers (containers, images, networks, users) may not start with "-", so they can never act as CLI flags.
 _IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,254}")
@@ -339,12 +340,16 @@ def compose_operation(
     services: Any = None,
     tail: Any = TAIL_DEFAULT,
     volumes: Any = False,
+    build: Any = False,
+    force_recreate: Any = False,
 ) -> dict[str, Any]:
-    """Run one of the closed Compose operations (ps, up, down, logs) inside an existing project directory."""
+    """Run one of the closed Compose operations (ps, build, up, down, logs) inside an existing project directory."""
     op = _validate_operation(operation, COMPOSE_OPERATIONS, "Compose")
     cwd = _resolve_project(project_dir)
     service_names = _validate_list(services, "services", _validate_service)
     removes_volumes = _validate_flag(volumes, "volumes", op == "down", "down")
+    rebuild = _validate_flag(build, "build", op == "up", "up")
+    recreate = _validate_flag(force_recreate, "force_recreate", op == "up", "up")
     lines = _validate_tail(tail)
 
     if op == "down" and service_names:
@@ -352,8 +357,12 @@ def compose_operation(
 
     if op == "ps":
         args, limit = ["compose", "ps", *service_names], FAST_TIMEOUT_SECONDS
+    elif op == "build":
+        args, limit = ["compose", "build", *service_names], BUILD_TIMEOUT_SECONDS
     elif op == "up":
-        args, limit = ["compose", "up", "-d", *service_names], SLOW_TIMEOUT_SECONDS
+        args = ["compose", "up", "-d", *(["--build"] if rebuild else []),
+                *(["--force-recreate"] if recreate else []), *service_names]
+        limit = BUILD_TIMEOUT_SECONDS if rebuild else SLOW_TIMEOUT_SECONDS
     elif op == "down":
         args, limit = ["compose", "down", *(["-v"] if removes_volumes else [])], SLOW_TIMEOUT_SECONDS
     else:
