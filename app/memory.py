@@ -7,8 +7,14 @@ from pathlib import Path
 from typing import Any
 
 
+from . import BASE_DIR
+
+
 def db_path() -> Path:
-    return Path(os.environ.get("MCP_DB_PATH", "/opt/mcp-server/data/memory.db"))
+    raw = os.environ.get("MCP_DB_PATH", "").strip()
+    if raw:
+        return Path(raw)
+    return BASE_DIR / "data" / "memory.db"
 
 
 def connect() -> sqlite3.Connection:

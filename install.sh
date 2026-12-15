@@ -1,20 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_DIR="/opt/mcp-server"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE_USER="mcpserver"
 ENV_FILE="/etc/mcp-server.env"
+SERVICE_FILE="/etc/systemd/system/mcp-server.service"
+ALLOWED_ROOTS="${MCP_ALLOWED_ROOTS:-$APP_DIR}"
 
 if [[ "${EUID}" -ne 0 ]]; then
 	echo "Ejecuta este script como root: sudo ./install.sh" >&2
 	exit 1
 fi
 
-for dir in /opt/ellazobot /opt/proyectos "$APP_DIR"; do
+IFS=':' read -r -a RAW_ROOTS <<< "$ALLOWED_ROOTS"
+ROOT_LIST=()
+for dir in "$APP_DIR" "${RAW_ROOTS[@]}"; do
+	[[ -z "$dir" ]] && continue
 	if [[ ! -d "$dir" ]]; then
 		echo "No existe el directorio autorizado: $dir" >&2
-		echo "Créalo o corrige la configuración antes de continuar." >&2
+		echo "Créalo o corrige MCP_ALLOWED_ROOTS antes de continuar." >&2
 		exit 1
+	fi
+	seen=false
+	for existing in "${ROOT_LIST[@]:-}"; do
+		if [[ "$existing" == "$dir" ]]; then
+			seen=true
+			break
+		fi
+	done
+	if [[ "$seen" == false ]]; then
+		ROOT_LIST+=("$dir")
+	fi
+done
+
+READ_WRITE_PATHS="${ROOT_LIST[*]}"
+PROTECT_HOME="true"
+for dir in "${ROOT_LIST[@]}"; do
+	if [[ "$dir" == /home || "$dir" == /home/* ]]; then
+		PROTECT_HOME="false"
+		break
 	fi
 done
 
@@ -28,7 +52,7 @@ fi
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$APP_DIR/data" "$APP_DIR/logs"
 
 # Give the service account read/write access only to the explicitly approved trees.
-for dir in /opt/ellazobot /opt/proyectos "$APP_DIR"; do
+for dir in "${ROOT_LIST[@]}"; do
 	setfacl -R -m "u:${SERVICE_USER}:rwX" "$dir"
 	find "$dir" -type d -exec setfacl -m "d:u:${SERVICE_USER}:rwx" {} +
 done
@@ -43,8 +67,8 @@ if [[ ! -f "$ENV_FILE" ]]; then
 MCP_HOST=0.0.0.0
 MCP_PORT=8000
 MCP_BEARER_TOKEN=${TOKEN}
-MCP_DB_PATH=/opt/mcp-server/data/memory.db
-MCP_ALLOWED_ROOTS=/opt/ellazobot:/opt/mcp-server:/opt/proyectos
+MCP_DB_PATH=${APP_DIR}/data/memory.db
+MCP_ALLOWED_ROOTS=${ALLOWED_ROOTS}
 MCP_LOG_LEVEL=INFO
 EOF
 	chmod 600 "$ENV_FILE"
@@ -53,13 +77,20 @@ else
 	echo "Se conserva la configuración existente: $ENV_FILE"
 fi
 
-install -m 0644 "$APP_DIR/mcp-server.service" /etc/systemd/system/mcp-server.service
+sed \
+	-e "s|__APP_DIR__|${APP_DIR}|g" \
+	-e "s|__PROTECT_HOME__|${PROTECT_HOME}|g" \
+	-e "s|__READ_WRITE_PATHS__|${READ_WRITE_PATHS}|g" \
+	"$APP_DIR/mcp-server.service" > "$SERVICE_FILE"
+chmod 0644 "$SERVICE_FILE"
+
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR/data" "$APP_DIR/logs"
 systemctl daemon-reload
 systemctl enable --now mcp-server
 
 echo
-echo "MCP Server instalado."
+echo "MCP Server instalado en: $APP_DIR"
+echo "Raíces autorizadas:      $ALLOWED_ROOTS"
 echo "Endpoint: http://<IP_DEL_SERVIDOR>:8000/mcp"
 echo "Health:   http://<IP_DEL_SERVIDOR>:8000/healthz"
 echo "Token (guárdalo; no lo publiques):"

@@ -1,38 +1,86 @@
 # Ubuntu Shared MCP Server
 
-Servidor MCP para Ubuntu 24.04, Python 3.12+, con transporte Streamable HTTP.
+Servidor MCP para Ubuntu 24.04, Python 3.12+, con transporte Streamable HTTP. Puede clonarse con `git clone` y ejecutarse desde cualquier directorio.
 
 ## Incluye
 
 - Memoria compartida persistente SQLite (entidades, observaciones y relaciones).
-- Herramientas filesystem de lectura/escritura.
-- Allowlist de rutas: `/opt/ellazobot`, `/opt/mcp-server`, `/opt/proyectos`.
-- Autenticación Bearer estática.
-- Servicio systemd.
+- Herramientas filesystem de lectura/escritura con allowlist configurable (`MCP_ALLOWED_ROOTS`).
+- Autenticación Bearer estática (`MCP_BEARER_TOKEN`).
+- Servicio systemd portable (`mcp-server.service`).
 - Endpoint MCP: `http://IP_DEL_SERVIDOR:8000/mcp`.
 
-## Instalación
-
-Extrae el contenido del ZIP directamente en `/opt/mcp-server`, de forma que queden:
-`/opt/mcp-server/app`, `/opt/mcp-server/install.sh`, etc.
-
-Comprueba que existen los tres directorios permitidos:
+## Opción 1: Ejecución rápida tras `git clone` (sin servicio systemd)
 
 ```bash
-ls -ld /opt/ellazobot /opt/mcp-server /opt/proyectos
+git clone <URL_DEL_REPO> mcp-server
+cd mcp-server
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# Opcional: usa .env.example como referencia para tus variables de entorno
+export MCP_BEARER_TOKEN="$(openssl rand -hex 32)"
+# Por defecto MCP_DB_PATH=<directorio_del_repo>/data/memory.db
+# Por defecto MCP_ALLOWED_ROOTS=<directorio_del_repo>
+python -m app.server
 ```
 
-Ejecuta:
+## Opción 2: Instalación automática como servicio systemd
+
+Clona el repositorio en la ruta que prefieras (por ejemplo `/srv/mcp-server` o tu directorio de trabajo) y ejecuta `install.sh` como `root`:
 
 ```bash
-cd /opt/mcp-server
+git clone <URL_DEL_REPO> /srv/mcp-server
+cd /srv/mcp-server
 chmod +x install.sh
-./install.sh
+sudo ./install.sh
 ```
 
-El instalador crea el usuario de servicio `mcpserver`, instala el entorno virtual, aplica ACL de lectura/escritura sobre las tres rutas autorizadas, crea `/etc/mcp-server.env`, genera un token aleatorio y habilita el servicio systemd.
+Si quieres autorizar directorios adicionales para las herramientas `fs_*`, pásalos en `MCP_ALLOWED_ROOTS` separados por `:` (deben existir previamente):
 
-**Importante:** la ACL recursiva concede al usuario `mcpserver` lectura/escritura en los árboles autorizados. Revísalo si alguno contiene ficheros sensibles.
+```bash
+sudo MCP_ALLOWED_ROOTS="/srv/mcp-server:/srv/proyectos" ./install.sh
+```
+
+El instalador detecta automáticamente su propio directorio (`APP_DIR`), crea el usuario de servicio `mcpserver`, instala `.venv`, aplica ACLs (`setfacl`) sobre las raíces autorizadas, crea `/etc/mcp-server.env` con un token aleatorio si no existe y genera `/etc/systemd/system/mcp-server.service` a partir de la plantilla `mcp-server.service`.
+
+> **Importante:** la ACL recursiva concede al usuario `mcpserver` lectura/escritura en los árboles autorizados. Revísalo si alguno contiene ficheros sensibles.
+
+## Opción 3: Creación manual del servicio systemd
+
+Si prefieres crear el servicio sin ejecutar `install.sh` (sustituyendo `<RUTA_CLONADO>` por la ruta absoluta donde clonaste el repositorio):
+
+1. Crea el usuario del sistema y el entorno virtual:
+   ```bash
+   sudo useradd --system --home-dir "<RUTA_CLONADO>" --shell /usr/sbin/nologin mcpserver
+   cd "<RUTA_CLONADO>"
+   python3 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   sudo mkdir -p data logs
+   sudo chown -R mcpserver:mcpserver data logs
+   ```
+2. Crea `/etc/mcp-server.env` (puedes tomar `.env.example` como base) con permisos `600`:
+   ```bash
+   sudo tee /etc/mcp-server.env >/dev/null <<EOF
+   MCP_HOST=0.0.0.0
+   MCP_PORT=8000
+   MCP_BEARER_TOKEN=$(openssl rand -hex 32)
+   MCP_DB_PATH=<RUTA_CLONADO>/data/memory.db
+   MCP_ALLOWED_ROOTS=<RUTA_CLONADO>
+   MCP_LOG_LEVEL=INFO
+   EOF
+   sudo chmod 600 /etc/mcp-server.env
+   ```
+3. Copia `mcp-server.service` a `/etc/systemd/system/mcp-server.service` y sustituye los marcadores:
+   - `__APP_DIR__` → `<RUTA_CLONADO>`
+   - `__READ_WRITE_PATHS__` → `<RUTA_CLONADO>` (y cualquier otra raíz de `MCP_ALLOWED_ROOTS` separada por espacios)
+   - `__PROTECT_HOME__` → `true` si las rutas están fuera de `/home`, o `false` si `<RUTA_CLONADO>` o alguna raíz está bajo `/home/` (con `ProtectHome=true`, systemd bloqueará el acceso a `/home`).
+4. Recarga y arranca el servicio:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now mcp-server
+   ```
 
 ## Comprobaciones
 
@@ -80,7 +128,7 @@ La memoria es compartida: todos los clientes ven el mismo grafo SQLite.
 - `fs_search_files`
 - `fs_get_file_info`
 
-Las rutas deben ser absolutas y quedar dentro de uno de los tres directorios autorizados. Los enlaces simbólicos que salgan de esas raíces se rechazan.
+Las rutas deben ser absolutas y quedar dentro de uno de los directorios autorizados en `MCP_ALLOWED_ROOTS`. Los enlaces simbólicos que salgan de esas raíces se rechazan.
 
 ## Conexión desde clientes
 

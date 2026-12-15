@@ -4,17 +4,17 @@ import os
 from pathlib import Path
 from typing import Iterable
 
+from . import BASE_DIR
+
 MAX_READ_BYTES = 5 * 1024 * 1024
 SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".mypy_cache", ".pytest_cache"}
 
 
 def allowed_roots() -> list[Path]:
-    raw = os.environ.get(
-        "MCP_ALLOWED_ROOTS",
-        "/opt/ellazobot:/opt/mcp-server:/opt/proyectos",
-    )
+    raw = os.environ.get("MCP_ALLOWED_ROOTS", "").strip()
+    candidates = raw.split(os.pathsep) if raw else [str(BASE_DIR)]
     roots = []
-    for item in raw.split(":"):
+    for item in candidates:
         if item.strip():
             p = Path(item.strip()).resolve()
             if p.exists() and p.is_dir():
